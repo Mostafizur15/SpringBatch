@@ -1,12 +1,15 @@
 package com.dsi.spring.batch.config;
 
 import com.dsi.spring.batch.entity.Customer;
+import com.dsi.spring.batch.partition.ColumnRangePartitioner;
 import com.dsi.spring.batch.repository.CustomerRepository;
 import lombok.AllArgsConstructor;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.Step;
 import org.springframework.batch.core.configuration.annotation.EnableBatchProcessing;
 import org.springframework.batch.core.job.builder.JobBuilder;
+import org.springframework.batch.core.partition.PartitionHandler;
+import org.springframework.batch.core.partition.support.TaskExecutorPartitionHandler;
 import org.springframework.batch.core.repository.JobRepository;
 import org.springframework.batch.core.step.builder.StepBuilder;
 import org.springframework.batch.item.data.RepositoryItemWriter;
@@ -15,11 +18,14 @@ import org.springframework.batch.item.file.LineMapper;
 import org.springframework.batch.item.file.mapping.BeanWrapperFieldSetMapper;
 import org.springframework.batch.item.file.mapping.DefaultLineMapper;
 import org.springframework.batch.item.file.transform.DelimitedLineTokenizer;
+import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Scope;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.core.task.TaskExecutor;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 import org.springframework.transaction.PlatformTransactionManager;
 
 @Configuration
@@ -27,12 +33,14 @@ import org.springframework.transaction.PlatformTransactionManager;
 @AllArgsConstructor
 public class SpringBatchConfig {
     private CustomerRepository customerRepository;
+    private CustomerWriter customerWriter;
     @Bean
+    @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
     public FlatFileItemReader<Customer> reader(){
         FlatFileItemReader<Customer> reader = new FlatFileItemReader<>();
         reader.setResource(new FileSystemResource("src/main/resources/customers.csv"));
         reader.setName("csvReader");
-        reader.setLinesToSkip(1);
+        reader.setLinesToSkip(2);
         reader.setLineMapper(lineMapper());
         return reader;
     }
@@ -56,34 +64,51 @@ public class SpringBatchConfig {
         return new CustomerProcessor();
     }
     @Bean
-    public RepositoryItemWriter<Customer> writer() {
-        RepositoryItemWriter<Customer> writer = new RepositoryItemWriter<>();
-        writer.setRepository(customerRepository);
-        writer.setMethodName("save");
-        return writer;
+    public ColumnRangePartitioner partitioner(){
+        return new ColumnRangePartitioner();
     }
     @Bean
-    public Step step1(JobRepository jobRepository, PlatformTransactionManager transactionManager) {
-        return new StepBuilder("csv-step",jobRepository)
-                .<Customer,Customer>chunk(10,transactionManager)
+    public PartitionHandler partitionHandler(JobRepository jobRepository, PlatformTransactionManager transactionManager,Step slaveStep){
+        TaskExecutorPartitionHandler partitionHandler = new TaskExecutorPartitionHandler();
+        partitionHandler.setGridSize(1);
+        partitionHandler.setTaskExecutor(taskExecutor());
+        partitionHandler.setStep(slaveStep);
+        return partitionHandler;
+    }
+
+    @Bean
+    public Step slaveStep(JobRepository jobRepository, PlatformTransactionManager transactionManager) {
+        return new StepBuilder("slaveStep",jobRepository)
+                .<Customer,Customer>chunk(250,transactionManager)
                 .reader(reader())
                 .processor(customerProcessor())
-                .writer(writer())
-                .taskExecutor(taskExecutor())
+                .writer(customerWriter)
                 .build();
     }
     @Bean
-    public Job job1(JobRepository jobRepository, Step step){
+    public Step masterStep(JobRepository jobRepository, PlatformTransactionManager transactionManager,PartitionHandler partitionHandler) {
+        return new StepBuilder("masterStep", jobRepository)
+                .partitioner(slaveStep(jobRepository, transactionManager).getName(), partitioner())
+                .partitionHandler(partitionHandler)
+                .build();
+    }
+
+
+    @Bean
+    public Job runJob(JobRepository jobRepository, Step masterStep) {
         return new JobBuilder("importCustomers", jobRepository)
-                .flow(step)
+                .flow(masterStep)
                 .end()
                 .build();
     }
     @Bean
     public TaskExecutor taskExecutor() {
-        SimpleAsyncTaskExecutor simpleAsyncTaskExecutor = new SimpleAsyncTaskExecutor();
-        simpleAsyncTaskExecutor.setConcurrencyLimit(10);
-        return simpleAsyncTaskExecutor;
+        ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
+        executor.setMaxPoolSize(4);
+        executor.setCorePoolSize(4);
+        executor.setQueueCapacity(4);
+        executor.initialize();
+        return executor;
     }
 
 
