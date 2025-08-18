@@ -7,6 +7,7 @@ import lombok.AllArgsConstructor;
 import org.springframework.batch.core.Job;
 import org.springframework.batch.core.Step;
 import org.springframework.batch.core.configuration.annotation.EnableBatchProcessing;
+import org.springframework.batch.core.configuration.annotation.StepScope;
 import org.springframework.batch.core.job.builder.JobBuilder;
 import org.springframework.batch.core.partition.PartitionHandler;
 import org.springframework.batch.core.partition.support.TaskExecutorPartitionHandler;
@@ -18,6 +19,7 @@ import org.springframework.batch.item.file.LineMapper;
 import org.springframework.batch.item.file.mapping.BeanWrapperFieldSetMapper;
 import org.springframework.batch.item.file.mapping.DefaultLineMapper;
 import org.springframework.batch.item.file.transform.DelimitedLineTokenizer;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.config.ConfigurableBeanFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,13 +37,33 @@ public class SpringBatchConfig {
     private CustomerRepository customerRepository;
     private CustomerWriter customerWriter;
     @Bean
-    @Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
-    public FlatFileItemReader<Customer> reader(){
-        FlatFileItemReader<Customer> reader = new FlatFileItemReader<>();
+    @StepScope
+    public FlatFileItemReader<Customer> reader(
+            @Value("#{stepExecutionContext[minValue]}") Integer startLine,
+            @Value("#{stepExecutionContext[maxValue]}") Integer endLine){
+        FlatFileItemReader<Customer> reader = new FlatFileItemReader<>() {
+            private int currentLine = 0;
+
+            @Override
+            protected Customer doRead() throws Exception {
+                Customer customer;
+                while ((customer = super.doRead()) != null) {
+                    currentLine++;
+                    if (currentLine < startLine) {
+                        continue; // skip
+                    } else if (currentLine > endLine) {
+                        return null; // stop
+                    }
+                    return customer;
+                }
+                return null;
+            }
+        };
+
         reader.setResource(new FileSystemResource("src/main/resources/customers.csv"));
-        reader.setName("csvReader");
-        reader.setLinesToSkip(2);
+        reader.setLinesToSkip(1); // skip header
         reader.setLineMapper(lineMapper());
+        reader.setName("csv-reader");
         return reader;
     }
 
@@ -70,7 +92,7 @@ public class SpringBatchConfig {
     @Bean
     public PartitionHandler partitionHandler(JobRepository jobRepository, PlatformTransactionManager transactionManager,Step slaveStep){
         TaskExecutorPartitionHandler partitionHandler = new TaskExecutorPartitionHandler();
-        partitionHandler.setGridSize(1);
+        partitionHandler.setGridSize(4);
         partitionHandler.setTaskExecutor(taskExecutor());
         partitionHandler.setStep(slaveStep);
         return partitionHandler;
@@ -80,7 +102,7 @@ public class SpringBatchConfig {
     public Step slaveStep(JobRepository jobRepository, PlatformTransactionManager transactionManager) {
         return new StepBuilder("slaveStep",jobRepository)
                 .<Customer,Customer>chunk(250,transactionManager)
-                .reader(reader())
+                .reader(reader(null,null))
                 .processor(customerProcessor())
                 .writer(customerWriter)
                 .build();
