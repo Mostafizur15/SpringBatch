@@ -19,8 +19,8 @@ public class JobController {
     @PostMapping("/importCustomers")
     public void importCsvToDb(){
         JobParameters jobParameters = new JobParametersBuilder()
-                .addLong("startAt",System.currentTimeMillis())
-                .addString("Forhad","Hello").toJobParameters();
+                .addLong("startAt",System.currentTimeMillis()).toJobParameters();
+               // .addString("Forhad","Hello").toJobParameters();
         try{
             jobLauncher.run(job, jobParameters);
         } catch (Exception e) {

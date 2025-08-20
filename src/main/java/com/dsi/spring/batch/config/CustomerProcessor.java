@@ -8,9 +8,10 @@ public class CustomerProcessor implements ItemProcessor<Customer, Customer> {
     @Override
     public Customer process(Customer customer) throws Exception {
         System.out.println("Processing customer " + customer.getId() + " on thread: " + Thread.currentThread().getName());
-        /*if(customer.getCountry().equalsIgnoreCase("United States")) {
-            return customer;
-        }*/
+        System.out.println(customer);
+        if(customer.getAge()!=null && Integer.parseInt(customer.getAge())<=40){
+            return null;
+        }
         return customer;
     }
 }
